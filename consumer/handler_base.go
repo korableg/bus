@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
-	"maps"
-	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -50,8 +48,7 @@ type (
 	handler[T any] struct {
 		logger *slog.Logger
 
-		offset   Offset
-		offsetMu sync.Mutex
+		offsets partitionOffsets
 
 		timeoutHandler time.Duration
 
@@ -60,15 +57,14 @@ type (
 		retryMaxInterval     time.Duration
 		retryMaxTime         time.Duration
 
-		decoder codec.Decoder[T]
+		decoder   codec.Decoder[T]
+		observers handlerObservers
 	}
 )
 
 func newHandler[T any](decoder codec.Decoder[T], o HandlerOptions) handler[T] {
 	return handler[T]{
 		logger: o.Logger,
-
-		offset: make(Offset),
 
 		timeoutHandler: o.Timeout,
 
@@ -77,7 +73,8 @@ func newHandler[T any](decoder codec.Decoder[T], o HandlerOptions) handler[T] {
 		retryMaxInterval:     o.RetryMaxInterval,
 		retryMaxTime:         o.RetryMaxTime,
 
-		decoder: decoder,
+		decoder:   decoder,
+		observers: newHandlerObservers(decoder),
 	}
 }
 
@@ -93,19 +90,13 @@ func (p *handler[T]) Topic() string {
 
 // Offset returns the offset of the last handled message of the partition, 0 if there is none.
 func (h *handler[T]) Offset(part int32) (off int64) {
-	h.offsetMu.Lock()
-	off = h.offset[part]
-	h.offsetMu.Unlock()
-
-	return off
+	return h.offsets.get(part)
 }
 
 func (h *handler[T]) updateOffset(offset Offset) {
-	h.offsetMu.Lock()
-
-	maps.Copy(h.offset, offset)
-
-	h.offsetMu.Unlock()
+	for part, off := range offset {
+		h.offsets.set(part, off)
+	}
 }
 
 func (h *handler[T]) handle(ctx context.Context, f func(ctx context.Context) error) (err error) {
@@ -113,17 +104,51 @@ func (h *handler[T]) handle(ctx context.Context, f func(ctx context.Context) err
 		return h.handleCtx(ctx, f)
 	}
 
+	var startedAt time.Time
+	if h.retryMaxTime > 0 {
+		startedAt = time.Now()
+	}
+
+	// The first attempt is made without the retry machinery: nearly every message is handled at once,
+	// and building the backoff and its options costs several allocations.
+	if err = h.handleCtx(ctx, f); err == nil {
+		return nil
+	}
+
+	return h.retryHandle(ctx, f, err, startedAt)
+}
+
+// retryHandle retries f after its first attempt, made at startedAt, has failed with firstErr.
+func (h *handler[T]) retryHandle(
+	ctx context.Context, f func(ctx context.Context) error, firstErr error, startedAt time.Time,
+) error {
+	// zero disables the limit, the backoff default is 15 minutes
+	maxTime := h.retryMaxTime
+	if maxTime > 0 {
+		// the limit includes the first attempt; a non-positive rest must not disable the limit
+		maxTime = max(maxTime-time.Since(startedAt), 1)
+	}
+
 	bo := backoff.NewExponentialBackOff()
 	bo.InitialInterval = h.retryInitialInterval
 	bo.MaxInterval = h.retryMaxInterval
 
+	first := true
+
 	// The retries don't stop on the cancellation of ctx, otherwise the message would be dropped
 	// on a rebalance. The handler function still gets ctx.
-	_, err = backoff.Retry(context.WithoutCancel(ctx), func() (struct{}, error) {
+	_, err := backoff.Retry(context.WithoutCancel(ctx), func() (struct{}, error) {
+		if first {
+			// the result of the attempt already made: the backoff decides what to do with it
+			// (a permanent error, the notification, the wait) as with any other attempt
+			first = false
+			return struct{}{}, firstErr
+		}
+
 		return struct{}{}, h.handleCtx(ctx, f)
 	},
 		backoff.WithBackOff(bo),
-		backoff.WithMaxElapsedTime(h.retryMaxTime), // zero disables the limit, the backoff default is 15 minutes
+		backoff.WithMaxElapsedTime(maxTime),
 		backoff.WithNotify(func(err error, d time.Duration) {
 			h.logger.ErrorContext(ctx, "scheduled retry on the consumer handler",
 				"interval", d,
@@ -148,5 +173,10 @@ func (h *handler[T]) handleCtx(ctx context.Context, f func(ctx context.Context) 
 		defer cancel()
 	}
 
-	return observeHandler(h.decoder.Topic(), h.decoder.Type())(f(ctx))
+	start := time.Now()
+
+	err = f(ctx)
+	h.observers.observe(start, err)
+
+	return err
 }

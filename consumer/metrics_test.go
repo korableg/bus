@@ -3,6 +3,7 @@ package consumer
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -20,7 +21,12 @@ func handlerSamples(t *testing.T, topic, errLabel string) uint64 {
 	return m.GetHistogram().GetSampleCount()
 }
 
-func TestUnit_observeHandler(t *testing.T) {
+type testMeta struct{ topic, typ string }
+
+func (m testMeta) Topic() string { return m.topic }
+func (m testMeta) Type() string  { return m.typ }
+
+func TestUnit_handlerObservers(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -39,10 +45,13 @@ func TestUnit_observeHandler(t *testing.T) {
 			topic := "observe_handler_" + tt.name
 			before := handlerSamples(t, topic, tt.errLabel)
 
-			err := observeHandler(topic, "type")(tt.err)
+			observers := newHandlerObservers(testMeta{topic: topic, typ: "type"})
 
-			assert.Equal(t, tt.err, err, "the error is passed through")
+			observers.observe(time.Now(), tt.err)
 			assert.Equal(t, before+1, handlerSamples(t, topic, tt.errLabel))
+
+			observers.observe(time.Now(), tt.err)
+			assert.Equal(t, before+2, handlerSamples(t, topic, tt.errLabel), "the cached series")
 		})
 	}
 }

@@ -75,7 +75,7 @@ func NewHandler[T any](decoder codec.Decoder[T], handlerFunc HandlerProtoFunc[T]
 // Handle decodes raw and calls the handler function, retrying it according to the handler options.
 // It is called by Group.
 func (p *HandlerProto[T]) Handle(ctx context.Context, raw Message) {
-	defer p.updateOffset(Offset{raw.Partition: raw.Offset})
+	defer p.offsets.set(raw.Partition, raw.Offset)
 
 	msg, err := p.decoder.Unmarshal(raw.Value, raw.Headers)
 	if err != nil {

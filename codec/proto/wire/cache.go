@@ -6,32 +6,43 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/korableg/bus/codec"
 	"github.com/korableg/bus/codec/proto/event"
 )
 
+// typeInfo is what the encoder needs to know about a message type. It is the same for all the messages
+// of the type, so it is built once: reading an option of a descriptor (proto.GetExtension) allocates
+// and is the most expensive part of encoding a small message.
+type typeInfo struct {
+	meta
+	key     protoreflect.FieldDescriptor // the field with the key option, nil if there is none
+	headers []codec.Header               // shared by all the messages of the type, read-only
+}
+
 var (
-	keyDescr   = make(map[protoreflect.FullName]protoreflect.FieldDescriptor)
-	keyDescrMu sync.RWMutex
+	typeInfos sync.Map // protoreflect.MessageDescriptor -> *typeInfo, a lock-free read
+	noType    = new(typeInfo)
 )
 
-func keyField(msg proto.Message) protoreflect.FieldDescriptor {
-	var fn = fullName(msg)
+func typeInfoOf(msg proto.Message) *typeInfo {
+	var descr = msg.ProtoReflect().Descriptor()
 
-	keyDescrMu.RLock()
-	field, ok := keyDescr[fn]
-	keyDescrMu.RUnlock()
-
-	if ok {
-		return field
+	if info, ok := typeInfos.Load(descr); ok {
+		return info.(*typeInfo) //nolint: errcheck
 	}
 
-	field = keyFieldLong(msg)
+	var (
+		m    = newMeta(msg)
+		info = &typeInfo{
+			meta:    m,
+			key:     keyFieldLong(msg),
+			headers: []codec.Header{{Key: headerType, Value: []byte(m.typ)}},
+		}
+	)
 
-	keyDescrMu.Lock()
-	keyDescr[fn] = field
-	keyDescrMu.Unlock()
+	actual, _ := typeInfos.LoadOrStore(descr, info)
 
-	return field
+	return actual.(*typeInfo) //nolint: errcheck
 }
 
 func keyFieldLong(msg proto.Message) protoreflect.FieldDescriptor {

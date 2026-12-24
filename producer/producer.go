@@ -30,6 +30,7 @@ type Producer[T any] struct {
 	done chan struct{}
 
 	errorHandler func(err error)
+	observers    sendObservers // used by readEvents only
 
 	isIdempotent bool
 
@@ -212,6 +213,13 @@ func (p *Producer[T]) producerMessage(ctx context.Context, msg T) (*sarama.Produ
 		return nil, fmt.Errorf("generate uuid: %w", err)
 	}
 
+	// the text of the ID is built once, as the bytes of the header: id.String() for the header
+	// and for the metadata is three allocations instead of one
+	idText, err := id.MarshalText()
+	if err != nil {
+		return nil, fmt.Errorf("encode uuid: %w", err)
+	}
+
 	var (
 		msgHdrs = make([]sarama.RecordHeader, 0, len(headers)+2)
 		ts      = time.Unix(id.Time().UnixTime())
@@ -219,7 +227,7 @@ func (p *Producer[T]) producerMessage(ctx context.Context, msg T) (*sarama.Produ
 
 	msgHdrs = append(msgHdrs, sarama.RecordHeader{
 		Key:   codec.HeaderMessageIDByte,
-		Value: []byte(id.String()),
+		Value: idText,
 	})
 
 	if traceID := p.traceID(ctx); traceID != "" {
@@ -247,7 +255,7 @@ func (p *Producer[T]) producerMessage(ctx context.Context, msg T) (*sarama.Produ
 				eventType: evtType,
 				timestamp: ts,
 			},
-			id:  id.String(),
+			id:  id,
 			key: key,
 			msg: msg,
 		},
@@ -258,7 +266,7 @@ func (p *Producer[T]) producerMessage(ctx context.Context, msg T) (*sarama.Produ
 type msgMeta struct {
 	metric
 
-	id  string
+	id  uuid.UUID // SendError gets its text, a delivered message doesn't need it
 	key []byte
 	msg any
 }
@@ -272,11 +280,11 @@ func (p *Producer[T]) handleError(perr *sarama.ProducerError) {
 		sendErr.Topic = perr.Msg.Topic
 
 		if m, ok := perr.Msg.Metadata.(msgMeta); ok {
-			observeSend(m.metric, perr.Err)
+			p.observers.observe(m.metric, perr.Err)
 
 			sendErr.Topic = m.topic
 			sendErr.Key = m.key
-			sendErr.ID = m.id
+			sendErr.ID = m.id.String()
 			sendErr.Type = m.eventType
 			sendErr.Msg = m.msg
 		}
@@ -304,7 +312,7 @@ func (p *Producer[T]) readEvents() {
 			}
 
 			if m, isMeta := success.Metadata.(msgMeta); isMeta {
-				observeSend(m.metric, nil)
+				p.observers.observe(m.metric, nil)
 			}
 		case err, ok := <-errs:
 			if !ok {

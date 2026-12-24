@@ -56,7 +56,14 @@ func (s *session) Cleanup(sess sarama.ConsumerGroupSession) error {
 }
 
 func (s *session) ConsumeClaim(sess sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
-	var handler = s.handlerFunc(sess.Context(), claim.Topic())
+	// A claim has its own context, a child of the context of the session, which is shared by all the claims.
+	// The contexts of the messages are its children: a child locks its parent to register itself and to leave.
+	// The loop waits for its Done channel: a select locks its channels, and the Done channel of the session
+	// would be locked by every claim on every message.
+	ctx, cancel := context.WithCancel(sess.Context())
+	defer cancel()
+
+	var handler = s.handlerFunc(ctx, claim.Topic())
 
 	for {
 		select {
@@ -68,7 +75,7 @@ func (s *session) ConsumeClaim(sess sarama.ConsumerGroupSession, claim sarama.Co
 			handler(kafkaMsg)
 
 			s.oCtl.Inc()
-		case <-sess.Context().Done():
+		case <-ctx.Done():
 			return nil
 		}
 	}

@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestUnit_observeSend(t *testing.T) {
+func TestUnit_sendObservers(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -27,9 +27,13 @@ func TestUnit_observeSend(t *testing.T) {
 			topic := "observe_send_" + tt.name
 			before := sendSamples(t, topic, tt.errLabel)
 
-			observeSend(metric{topic: topic, eventType: "type", timestamp: time.Now()}, tt.err)
+			var observers sendObservers
 
+			observers.observe(metric{topic: topic, eventType: "type", timestamp: time.Now()}, tt.err)
 			assert.Equal(t, before+1, sendSamples(t, topic, tt.errLabel))
+
+			observers.observe(metric{topic: topic, eventType: "type", timestamp: time.Now()}, tt.err)
+			assert.Equal(t, before+2, sendSamples(t, topic, tt.errLabel), "the cached series")
 		})
 	}
 }
