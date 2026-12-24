@@ -360,7 +360,7 @@ func TestUnit_Producer_producerMessage(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, msgMeta{
 			metric: metric{topic: "topic", eventType: "type", timestamp: msg.Timestamp},
-			id:     id.String(),
+			id:     id,
 			key:    []byte("key"),
 			msg:    "source",
 		}, meta)
@@ -419,6 +419,7 @@ func TestUnit_Producer_handleError(t *testing.T) {
 	var (
 		cause = errors.New("delivery failed")
 		ts    = time.Now()
+		msgID = uuid.Must(uuid.NewV7())
 	)
 
 	tests := []struct {
@@ -433,7 +434,7 @@ func TestUnit_Producer_handleError(t *testing.T) {
 				Topic: "handle_error_topic",
 				Metadata: msgMeta{
 					metric: metric{topic: "handle_error_topic", eventType: "type", timestamp: ts},
-					id:     "id",
+					id:     msgID,
 					key:    []byte("key"),
 					msg:    "source",
 				},
@@ -441,7 +442,7 @@ func TestUnit_Producer_handleError(t *testing.T) {
 			want: &SendError{
 				Topic: "handle_error_topic",
 				Key:   []byte("key"),
-				ID:    "id",
+				ID:    msgID.String(),
 				Type:  "type",
 				Msg:   "source",
 				Err:   cause,

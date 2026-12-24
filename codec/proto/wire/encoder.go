@@ -7,7 +7,7 @@ import (
 )
 
 type encoder struct {
-	meta
+	*typeInfo
 	msg proto.Message
 }
 
@@ -21,29 +21,20 @@ func (e encoder) Marshal() ([]byte, error) {
 }
 
 func (e encoder) Key() []byte {
-	if e.msg == nil {
+	if e.msg == nil || e.key == nil {
 		return nil
 	}
 
-	var field = keyField(e.msg)
-	if field == nil {
-		return nil
-	}
-
-	return []byte(e.msg.ProtoReflect().Get(field).String())
+	return []byte(e.msg.ProtoReflect().Get(e.key).String())
 }
 
+// Headers returns the slice shared by all the messages of the type, it must not be modified.
 func (e encoder) Headers() []codec.Header {
 	if e.msg == nil {
 		return nil
 	}
 
-	return []codec.Header{
-		{
-			Key:   headerType,
-			Value: []byte(fullName(e.msg)),
-		},
-	}
+	return e.headers
 }
 
 // Encoder returns the encoder constructor to pass to producer.New. The topic of a message
@@ -52,9 +43,9 @@ func (e encoder) Headers() []codec.Header {
 func Encoder() func(msg proto.Message) codec.Encoder[proto.Message] {
 	return func(msg proto.Message) codec.Encoder[proto.Message] {
 		if msg == nil {
-			return encoder{}
+			return encoder{typeInfo: noType}
 		}
 
-		return encoder{msg: msg, meta: newMeta(msg)}
+		return encoder{typeInfo: typeInfoOf(msg), msg: msg}
 	}
 }

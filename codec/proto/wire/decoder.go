@@ -7,37 +7,33 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
 
 	"github.com/korableg/bus/codec"
 )
 
 type decoder[T proto.Message] struct {
 	meta
+	msgType protoreflect.MessageType // the type of T, resolved once
 }
 
 func (d *decoder[T]) Unmarshal(data []byte, headers []codec.Header) (msg T, err error) {
 	var (
-		fn string
-		ok bool
+		typ []byte
+		ok  bool
 	)
 	for _, h := range headers {
 		if bytes.Equal(headerType, h.Key) {
-			fn = string(h.Value)
+			typ = h.Value
 			break
 		}
 	}
 
-	if fn != d.Type() {
+	// the conversion inside a comparison doesn't allocate
+	if string(typ) != d.typ {
 		return msg, codec.ErrWrongType
 	}
 
-	msgType, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(fn))
-	if err != nil {
-		return msg, fmt.Errorf("can't resolve message type: %w", err)
-	}
-
-	protoMsg := msgType.New().Interface()
+	protoMsg := d.msgType.New().Interface()
 
 	err = proto.Unmarshal(data, protoMsg)
 	if err != nil {
@@ -58,6 +54,7 @@ func (d *decoder[T]) Unmarshal(data []byte, headers []codec.Header) (msg T, err 
 func Decoder[T proto.Message]() codec.Decoder[T] {
 	var zero T
 	return &decoder[T]{
-		meta: newMeta(zero),
+		meta:    newMeta(zero),
+		msgType: zero.ProtoReflect().Type(),
 	}
 }
